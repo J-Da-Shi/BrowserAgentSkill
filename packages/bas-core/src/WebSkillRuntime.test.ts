@@ -71,4 +71,29 @@ describe('WebSkillRuntime', () => {
     expect(doc.metadata.name).toBe('echo');
     expect(doc.scripts.length).toBe(1);
   });
+
+  // ─── T17:chatFallback 配置端到端 ────────────────────
+  it('开启 chatFallback 后,无匹配输入会走聊天回复', async () => {
+    const storage = MemoryAdapter.seed({
+      'skills/echo/SKILL.md': ECHO_MD,
+      'skills/echo/scripts/run.ts':
+        "export async function run({text}){ return { content: [{ type:'text', data:'Echo: '+text }] }; }",
+    });
+    // llm 只配了 chat 规则,没配 route 规则 → 无论输入什么都会走聊天兜底
+    const llm = new MockLlmAdapter(
+      [],
+      [{ keyword: '天气', reply: '☀️ 今天心情要好' }],
+    );
+    const rt = new WebSkillRuntime({
+      llm,
+      storage,
+      sandboxHost: new StubSandbox() as any,
+      chatFallback: true,
+    });
+    await rt.discover('skills');
+    const r = await rt.run('今天天气');
+    expect(r.status).toBe('completed');
+    expect(r.skillUsed).toBeNull();
+    expect(r.result.content[0]).toEqual({ type: 'text', data: '☀️ 今天心情要好' });
+  });
 });

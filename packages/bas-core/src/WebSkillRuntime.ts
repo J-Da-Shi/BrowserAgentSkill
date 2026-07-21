@@ -45,6 +45,15 @@ export interface WebSkillRuntimeConfig {
    * 与 workerFactory 互斥;传了它就不会用 workerFactory。
    */
   readonly sandboxHost?: SandboxHost;
+  /**
+   * 是否启用"未匹配到 skill 时自动 LLM 聊天"兜底(T17 新增)。
+   * - 默认 false:route 未命中就返回 status='failed'/NO_SKILL_MATCHED,业务自己兜
+   * - true:route 未命中时 runtime 会调 llm.chat 生成自然语言回复,
+   *        并以 status='completed' + skillUsed=null 的形式返回
+   *
+   * ⚠️ 前提是 llm 实现了 chat 方法(可选)。若没实现,即使这里传 true 也会退回失败流程。
+   */
+  readonly chatFallback?: boolean;
 }
 
 export class WebSkillRuntime {
@@ -101,6 +110,7 @@ export class WebSkillRuntime {
         sandbox: this.sandbox,
         emitter: this.emitter,
         rootDir: this.rootDir,
+        chatFallback: this.config.chatFallback,
       },
       userMessage,
     );
