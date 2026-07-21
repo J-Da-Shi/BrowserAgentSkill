@@ -1,0 +1,22 @@
+{
+  "name": "browseragentskill",
+  "version": "0.0.0",
+  "private": true,
+  "description": "让任意 React 应用快速拥有浏览器端 AI 技能能力的开源库",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22",
+    "pnpm": ">=11"
+  },
+  "packageManager": "pnpm@11.5.0",
+  "scripts": {
+    "build": "turbo run build",
+    "test": "turbo run test",
+    "typecheck": "turbo run typecheck",
+    "clean": "turbo run clean"
+  },
+  "devDependencies": {
+    "turbo": "^2.0.0",
+    "typescript": "^5.5.0"
+  }
+}
