@@ -2,14 +2,14 @@
  * BrowserAgentSkill · 终端 CLI 玩具
  * ────────────────────────────────────────────────────────
  * 目的:让你在终端里像跟 chatbot 聊天一样,输入自然语言指令,
- *       亲眼看到 @bas/core 内部的完整 6 步流程和最终结果。
+ *       亲眼看到 @bas/core 内部的完整流程和最终结果。
+ *
+ * T18 更新:启用 chatFallback。
+ *   - 输入命中关键字 → 走 skill(calculator/greeter)
+ *   - 输入未命中     → 走 llm.chat 兜底,返回一句自然语言,不再"失败"
  *
  * 不依赖:浏览器、OpenAI API、Worker、OPFS。
  * 用到的都是 @bas/core 已经导出的东西 + Node 内建 readline。
- *
- * 运行:
- *   pnpm --filter cli-playground start
- *   或直接:node --experimental-strip-types scripts/cli.ts
  */
 import readline from 'node:readline';
 import {
@@ -17,11 +17,11 @@ import {
   MemoryAdapter,
   MockLlmAdapter,
   type McpContent,
+  type MockChatRule,
 } from '@bas/core';
 
 // ═══════════════════════════════════════════════════════════════
 // 1. 造两个内置 skill 放进内存文件系统
-//    你可以随手在这里加/删/改
 // ═══════════════════════════════════════════════════════════════
 
 const CALCULATOR_MD = `---
@@ -58,8 +58,7 @@ export async function run({ name }) {
 `;
 
 // ═══════════════════════════════════════════════════════════════
-// 2. 假沙箱:接口和真 SandboxHost 一致,但在主线程直接执行,
-//    不用真开 Worker(Node 也能跑)
+// 2. 假沙箱
 // ═══════════════════════════════════════════════════════════════
 class StubSandbox {
   private script: { run?: (a: Record<string, unknown>) => Promise<{ content: McpContent[] }> } = {};
@@ -78,23 +77,7 @@ class StubSandbox {
 }
 
 // ═══════════════════════════════════════════════════════════════
-// 3. 假 LLM:关键字规则匹配
-//    真项目里换成 OpenAIAdapter 即可,其他代码不动
-// ═══════════════════════════════════════════════════════════════
-const llm = new MockLlmAdapter([
-  // 数学:抓 "算"/"计算"/"加"/"减"/"乘"/"除"/"+" 等
-  {
-    keyword: '算',
-    skillName: 'calculator',
-    args: {},  // 真实 args 会在运行时由用户输入注入(见下方 rewrite 逻辑)
-  },
-  // 问候:抓 "你好"/"打招呼"/"问候"
-  { keyword: '你好', skillName: 'greeter', args: { name: '朋友' } },
-  { keyword: '问候', skillName: 'greeter', args: { name: '朋友' } },
-]);
-
-// ═══════════════════════════════════════════════════════════════
-// 4. 组装 runtime
+// 3. 存储
 // ═══════════════════════════════════════════════════════════════
 const storage = MemoryAdapter.seed({
   'skills/tools/calculator/SKILL.md': CALCULATOR_MD,
@@ -103,52 +86,44 @@ const storage = MemoryAdapter.seed({
   'skills/tools/greeter/scripts/run.ts': GREETER_RUN,
 });
 
-const rt = new WebSkillRuntime({
-  llm,
-  storage,
-  sandboxHost: new StubSandbox() as any,
-});
+// ═══════════════════════════════════════════════════════════════
+// 4. Chat 兜底规则:未命中 skill 时用的"假聊天回复"
+//    真项目会换成 OpenAI/Claude API,这里用关键字模拟
+// ═══════════════════════════════════════════════════════════════
+const CHAT_RULES: MockChatRule[] = [
+  { keyword: '天气', reply: '☀️ 我暂时看不到实时天气,但今天心情要好呀~' },
+  { keyword: '晚饭', reply: '🍜 我吃电,不过你不妨试试炸酱面。' },
+  { keyword: '无聊', reply: '😄 那要不我们讲个冷笑话?为什么程序员喜欢黑色?因为怕光变量。' },
+  { keyword: '为什么', reply: '🤔 这个问题不错,我需要更多上下文才能给你像样的回答哦。' },
+];
+const CHAT_FALLBACK = '🤖 (我是个 Demo LLM,还听不太懂你说的,但正在努力学习~)';
 
 // ═══════════════════════════════════════════════════════════════
-// 5. 订阅事件,实时打印每一步(这也是 UI 层未来干的活)
-// ═══════════════════════════════════════════════════════════════
-rt.on('routing', ({ userMessage }) => {
-  console.log(`  🔍  正在分析:「${userMessage}」`);
-});
-rt.on('skill-selected', ({ skillName }) => {
-  console.log(`  ✅  匹配 skill: ${skillName}`);
-});
-rt.on('executing', ({ script }) => {
-  console.log(`  ⚙️   执行脚本: ${script}`);
-});
-rt.on('completed', () => {
-  console.log('  🎉  执行完成');
-});
-rt.on('error', ({ error }) => {
-  console.log(`  ❌  失败 [${error.code}] ${error.message}`);
-});
-
-// ═══════════════════════════════════════════════════════════════
-// 6. 主循环:readline 交互式提问
+// 5. 主循环
 // ═══════════════════════════════════════════════════════════════
 async function main() {
-  await rt.discover('skills');
-  const catalog = await rt.discover('skills');
+  // 先做一次 discover,拿到 catalog 展示给用户
+  const bootRt = new WebSkillRuntime({
+    llm: new MockLlmAdapter([]),
+    storage,
+    sandboxHost: new StubSandbox() as any,
+  });
+  const catalog = await bootRt.discover('skills');
 
   console.log('\n' + '═'.repeat(60));
-  console.log('  🎮 BrowserAgentSkill · 终端 Playground');
+  console.log('  🎮 BrowserAgentSkill · 终端 Playground (with chatFallback)');
   console.log('═'.repeat(60));
   console.log(`  已加载 ${catalog.entries.length} 个 skill:`);
   for (const e of catalog.entries) {
     console.log(`    • ${e.name} — ${e.description}`);
   }
   console.log('\n  试试输入:');
-  console.log('    "帮我算 (12+8)*3"');
-  console.log('    "计算 100/4"');
-  console.log('    "你好世界"');
-  console.log('    "今天天气"     (故意无匹配,看失败流程)');
-  console.log('    "list"         (列出所有 skill)');
-  console.log('    "quit" / "exit" (退出)');
+  console.log('    "帮我算 (12+8)*3"    (走 skill)');
+  console.log('    "你好世界"           (走 skill)');
+  console.log('    "今天天气怎么样"     (走 chat 兜底 ⭐)');
+  console.log('    "晚饭吃什么好呢"     (走 chat 兜底 ⭐)');
+  console.log('    "list"              (列出所有 skill)');
+  console.log('    "quit" / "exit"     (退出)');
   console.log('═'.repeat(60) + '\n');
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -165,43 +140,42 @@ async function main() {
       return ask();
     }
 
-    // ─── 关键改造:从用户输入里抓表达式,动态注入到 args
-    // (Mock LLM 只做 skill 路由,不做 NLU,所以要在这一层帮它一把)
-    const enhancedLlm = new MockLlmAdapter([
-      {
-        keyword: '算',
-        skillName: 'calculator',
-        args: { expression: extractMathExpression(msg) },
-      },
-      {
-        keyword: '计算',
-        skillName: 'calculator',
-        args: { expression: extractMathExpression(msg) },
-      },
-      { keyword: '你好', skillName: 'greeter', args: { name: '朋友' } },
-      { keyword: '问候', skillName: 'greeter', args: { name: '朋友' } },
-    ]);
-    // 换 llm 时最省事的办法:重造一个 runtime。真实项目里 llm 是稳定的,
-    // 不会像这里每句话都换。
-    const rt2 = new WebSkillRuntime({
-      llm: enhancedLlm,
+    // 每句话根据输入动态生成 args(把表达式抠出来);同时挂上 chat 规则
+    const llm = new MockLlmAdapter(
+      [
+        { keyword: '算',   skillName: 'calculator', args: { expression: extractMathExpression(msg) } },
+        { keyword: '计算', skillName: 'calculator', args: { expression: extractMathExpression(msg) } },
+        { keyword: '你好', skillName: 'greeter',   args: { name: '朋友' } },
+        { keyword: '问候', skillName: 'greeter',   args: { name: '朋友' } },
+      ],
+      CHAT_RULES,
+      CHAT_FALLBACK,
+    );
+
+    const rt = new WebSkillRuntime({
+      llm,
       storage,
       sandboxHost: new StubSandbox() as any,
+      chatFallback: true,      // ⭐ 关键:开启兜底
     });
-    rt2.on('routing', ({ userMessage }) => console.log(`  🔍  正在分析:「${userMessage}」`));
-    rt2.on('skill-selected', ({ skillName }) => console.log(`  ✅  匹配 skill: ${skillName}`));
-    rt2.on('executing', ({ script }) => console.log(`  ⚙️   执行脚本: ${script}`));
-    rt2.on('completed', () => console.log('  🎉  执行完成'));
-    rt2.on('error', ({ error }) => console.log(`  ❌  失败 [${error.code}] ${error.message}`));
-    await rt2.discover('skills');
+    rt.on('routing',        ({ userMessage }) => console.log(`  🔍  正在分析:「${userMessage}」`));
+    rt.on('skill-selected', ({ skillName })   => console.log(`  ✅  匹配 skill: ${skillName}`));
+    rt.on('executing',      ({ script })      => console.log(`  ⚙️   执行脚本: ${script}`));
+    rt.on('chatting',       ()                => console.log('  💬  未匹配 skill,走 LLM 聊天...'));
+    rt.on('completed',      ()                => console.log('  🎉  完成'));
+    rt.on('error',          ({ error })       => console.log(`  ❌  失败 [${error.code}] ${error.message}`));
+
+    await rt.discover('skills');
 
     console.log();
-    const result = await rt2.run(msg);
+    const result = await rt.run(msg);
     if (result.status === 'completed') {
       const text = result.result.content
         .map((c) => (c.type === 'text' ? String(c.data) : JSON.stringify(c.data)))
         .join('\n');
-      console.log(`\nBAS > ${text}\n`);
+      // skillUsed=null 意味着结果来自 chat 兜底而不是 skill,给用户一个区分标记
+      const tag = result.skillUsed ? `[skill:${result.skillUsed}]` : '[chat]';
+      console.log(`\nBAS ${tag} > ${text}\n`);
     } else {
       console.log(`\nBAS > (未能完成)\n`);
     }
@@ -214,7 +188,6 @@ async function main() {
 function extractMathExpression(text: string): string {
   const m = text.match(/[0-9+\-*/().\s]+/g);
   if (!m) return '0';
-  // 挑最长的一段(过滤单字符空白)
   const best = m.map((s) => s.trim()).filter((s) => s.length > 1).sort((a, b) => b.length - a.length)[0];
   return best ?? '0';
 }
