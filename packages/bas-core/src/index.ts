@@ -65,7 +65,9 @@ export {
   type RouteResult,
   type PlanInput,
   type PlanResult,
+  type ChatInput,
   type MockRule,
+  type MockChatRule,
 } from './llm/adapter.js';
 
 // ─── 事件系统 ──────────────────────────────────────────

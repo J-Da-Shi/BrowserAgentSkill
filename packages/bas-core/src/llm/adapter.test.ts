@@ -46,4 +46,29 @@ describe('MockLlmAdapter', () => {
     expect(r.scriptToRun).toBe('run.ts');
     expect(r.args).toEqual({ x: 1 });
   });
+
+  // ─── chat 能力(T15 新增) ───────────────────────────
+  it('未传 chatRules 时不定义 chat,可以据此判定不支持', () => {
+    const llm = new MockLlmAdapter([]);
+    expect(llm.chat).toBeUndefined();
+  });
+
+  it('传了 chatRules 时 chat 按关键字返回预设回复', async () => {
+    const llm = new MockLlmAdapter(
+      [],
+      [{ keyword: '天气', reply: '☀️ 今天心情要好' }],
+    );
+    const r = await llm.chat!({ userMessage: '今天天气怎么样' });
+    expect(r).toBe('☀️ 今天心情要好');
+  });
+
+  it('chatRules 全部未命中时走 fallbackReply', async () => {
+    const llm = new MockLlmAdapter(
+      [],
+      [{ keyword: '不会命中的词', reply: '' }],
+      '默认兜底句',
+    );
+    const r = await llm.chat!({ userMessage: '随便说点啥' });
+    expect(r).toBe('默认兜底句');
+  });
 });

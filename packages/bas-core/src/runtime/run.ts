@@ -31,6 +31,8 @@ export type RuntimeEvents = {
   'skill-selected': { skillName: string };
   /** 即将进入 sandbox 执行。 */
   executing: { skillName: string; script: string };
+  /** route 未命中,进入 chat 兜底(仅在 chatFallback=true 时触发)。 */
+  chatting: { userMessage: string };
   /** 执行成功,拿到 MCP content。 */
   completed: { result: { content: readonly McpContent[] } };
   /** 任意阶段失败。error.code 用来分发错误处理。 */
@@ -48,6 +50,13 @@ export interface RunDeps {
   readonly sandbox: SandboxHost;
   readonly emitter: TypedEmitter<RuntimeEvents>;
   readonly rootDir: string;
+  /**
+   * 是否启用 chat 兜底(T16 新增)。
+   * - false / undefined:route 返回 null 时以 NO_SKILL_MATCHED 失败(V1 原行为)
+   * - true:route 返回 null 时调用 llm.chat 生成自然语言回复,
+   *        并以 status='completed' 返回。若 llm 未实现 chat,依然按失败处理。
+   */
+  readonly chatFallback?: boolean;
 }
 
 /** 拿"现在的时间"。浏览器优先用 performance.now,更精细。 */
@@ -82,8 +91,37 @@ export async function executeRun(
   });
   trace.push(step('route', t0, { skillName: routed.skillName }));
 
-  // LLM 说没合适 skill,直接结束(status=failed)
+  // LLM 说没合适 skill —— 分两种处理路径
   if (!routed.skillName) {
+    // ── 路径 A:开启了 chatFallback 且 llm 实现了 chat → 兜底聊天
+    if (deps.chatFallback && typeof deps.llm.chat === 'function') {
+      deps.emitter.emit('chatting', { userMessage });
+      const tChat = now();
+      try {
+        const reply = await deps.llm.chat({ userMessage });
+        trace.push(step('chat', tChat));
+        const content: McpContent[] = [
+          // 用普通的 text 类型;UI 层若需要区分,可以看 skillUsed=null
+          // (即"结果不是来自 skill,是聊天兜底")
+          { type: 'text', data: reply },
+        ];
+        deps.emitter.emit('completed', { result: { content } });
+        return {
+          status: 'completed',
+          skillUsed: null,
+          result: { content },
+          trace,
+        };
+      } catch (e) {
+        // chat 自己炸了,退回失败流程,给业务层一个明确错误码
+        const message = e instanceof Error ? e.message : String(e);
+        const error = { code: 'CHAT_FAILED', message };
+        deps.emitter.emit('error', { error });
+        return { status: 'failed', skillUsed: null, result: { content: [] }, trace, error };
+      }
+    }
+
+    // ── 路径 B:没开 chatFallback,或 llm 没实现 chat → 走 V1 原失败流程
     const error = { code: 'NO_SKILL_MATCHED', message: '未匹配到合适的 skill' };
     deps.emitter.emit('error', { error });
     return {

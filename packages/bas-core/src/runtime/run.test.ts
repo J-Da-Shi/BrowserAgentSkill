@@ -104,4 +104,45 @@ describe('executeRun', () => {
     expect(selected).toHaveBeenCalledWith(expect.objectContaining({ skillName: 'echo' }));
     expect(completed).toHaveBeenCalled();
   });
+
+  // ─── chatFallback(T16 新增) ───────────────────────
+  it('未开启 chatFallback:无匹配时依然是 NO_SKILL_MATCHED', async () => {
+    const { deps } = await setup();
+    // 默认 chatFallback=false
+    const r = await executeRun(deps, '完全不认识的话');
+    expect(r.status).toBe('failed');
+    expect(r.error?.code).toBe('NO_SKILL_MATCHED');
+  });
+
+  it('开启 chatFallback + llm 实现了 chat:无匹配走聊天,status=completed', async () => {
+    const { deps } = await setup();
+    // 换一个带 chat 能力的 llm
+    const llmWithChat = new MockLlmAdapter(
+      [],
+      [{ keyword: '天气', reply: '☀️ 今天心情要好' }],
+    );
+    const depsWithFallback = { ...deps, llm: llmWithChat, chatFallback: true };
+    const r = await executeRun(depsWithFallback, '今天天气怎么样');
+    expect(r.status).toBe('completed');
+    expect(r.skillUsed).toBeNull();
+    expect(r.result.content[0]).toEqual({ type: 'text', data: '☀️ 今天心情要好' });
+  });
+
+  it('开启 chatFallback 但 llm 没实现 chat:仍走 NO_SKILL_MATCHED', async () => {
+    const { deps } = await setup();
+    // MockLlmAdapter 不传第二个参数 → 不挂载 chat
+    const noChatLlm = new MockLlmAdapter([]);
+    const r = await executeRun({ ...deps, llm: noChatLlm, chatFallback: true }, '任意话');
+    expect(r.status).toBe('failed');
+    expect(r.error?.code).toBe('NO_SKILL_MATCHED');
+  });
+
+  it('chatFallback 触发 chatting 事件', async () => {
+    const { deps, emitter } = await setup();
+    const chattingSpy = vi.fn();
+    emitter.on('chatting', chattingSpy);
+    const llmWithChat = new MockLlmAdapter([], [], '默认回复');
+    await executeRun({ ...deps, llm: llmWithChat, chatFallback: true }, '无匹配话');
+    expect(chattingSpy).toHaveBeenCalledWith({ userMessage: '无匹配话' });
+  });
 });
