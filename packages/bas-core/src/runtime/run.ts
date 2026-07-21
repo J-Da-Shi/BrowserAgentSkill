@@ -20,8 +20,11 @@ import { readSkillDocument } from './discover.js';
 /**
  * 运行时会发出的事件表。UI 层订阅这些做"分析中/执行中/完成"提示。
  * 与 TypedEmitter 泛型配合使用,消费者能得到强类型 payload。
+ *
+ * 用 type 而非 interface,是为了让 TS 认为它满足 Record<string, unknown>
+ * 的索引签名约束(interface 版本会被 TS 严格拒绝)。
  */
-export interface RuntimeEvents {
+export type RuntimeEvents = {
   /** 开始处理用户消息(还没决定用哪个 skill)。 */
   routing: { userMessage: string };
   /** LLM 已经选出目标 skill。 */
@@ -32,7 +35,7 @@ export interface RuntimeEvents {
   completed: { result: { content: readonly McpContent[] } };
   /** 任意阶段失败。error.code 用来分发错误处理。 */
   error: { error: { code: string; message: string } };
-}
+};
 
 /**
  * executeRun 的依赖包。用显式依赖注入的方式而不是"到处 import 单例",
